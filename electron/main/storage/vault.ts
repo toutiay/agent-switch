@@ -116,6 +116,10 @@ export class EncryptedVaultStore {
     return this.sealer.kind
   }
 
+  get baseDir(): string {
+    return dirname(this.filePath)
+  }
+
   async read(): Promise<VaultData> {
     try {
       const raw = await readFile(this.filePath)

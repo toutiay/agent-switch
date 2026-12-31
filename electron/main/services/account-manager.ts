@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import type {
   AppSettings,
   AppSnapshot,
@@ -17,6 +18,12 @@ import { readActiveAntigravityCredential } from '../providers/antigravity/backen
 import { readActiveCodexAuth } from '../providers/codex/service'
 import { readActiveClaudeAuth } from '../providers/claude/service'
 import { captureManagedCredential } from '../providers/managed/service'
+import {
+  captureMuseDesktopProfile,
+  deleteProfileSlot,
+  parseMuseDesktopPayload,
+  readActiveMuseDesktopIdentity
+} from '../providers/muse-desktop/service'
 import {
   detectNativeLogin,
   parseCredentialForProvider,
@@ -72,6 +79,11 @@ export class AccountManager {
 
   dispose(): void {
     this.scheduler.stop()
+    this.signIn.dispose()
+  }
+
+  private getMuseProfilesDir(): string {
+    return join(this.store.baseDir, 'muse-desktop-profiles')
   }
 
   onSnapshot(listener: (snapshot: AppSnapshot) => void): () => void {
@@ -212,6 +224,25 @@ export class AccountManager {
           payload: active.contents
         })
       })
+    } else if (provider === 'muse-desktop') {
+      const scopeKey = scopeKeyFor(provider, loc)
+      const activeIdCheck = await readActiveMuseDesktopIdentity()
+      const existingSlotId = activeIdCheck
+        ? vault.accounts
+            .filter((a) => a.scopeKey === scopeKey && a.subject === activeIdCheck.userId)
+            .map((a) => parseMuseDesktopPayload(a.payload)?.slotId)
+            .find(Boolean)
+        : undefined
+      const captured = await captureMuseDesktopProfile(this.getMuseProfilesDir(), existingSlotId)
+      await this.store.mutate((v) => {
+        upsertAccountRecord(v, provider, loc, {
+          email: captured.identity.label,
+          subject: captured.identity.userId,
+          planLabel: '桌面端',
+          authMethod: 'desktop-profile',
+          payload: JSON.stringify(captured.payload)
+        })
+      })
     } else if (PROVIDER_META[provider].category === 'managed-data') {
       const snap = await captureManagedCredential(provider as ManagedDataProviderId)
       if (!snap) throw new Error(`未检测到本机 ${PROVIDER_META[provider].name} 凭据文件。`)
@@ -238,7 +269,9 @@ export class AccountManager {
       const scopeKey = scopeKeyFor(provider, loc)
       const target = v.accounts.find((a) => a.id === accountId && a.scopeKey === scopeKey)
       if (!target) throw new Error('未找到指定的已保存账号。')
-      await switchNativeCredential(v, provider, loc, target)
+      await switchNativeCredential(v, provider, loc, target, {
+        museProfilesDir: this.getMuseProfilesDir()
+      })
       v.selectedByScope[scopeKey] = target.id
     })
     return this.broadcastSnapshot()
@@ -287,14 +320,21 @@ export class AccountManager {
   }
 
   async removeAccount(provider: ProviderId, accountId: string): Promise<AppSnapshot> {
+    let removedMuseSlotId: string | null = null
     await this.store.mutate((v) => {
       const idx = v.accounts.findIndex((a) => a.id === accountId && a.provider === provider)
       if (idx === -1) throw new Error('账号不存在。')
       const [removed] = v.accounts.splice(idx, 1)
+      if (removed.provider === 'muse-desktop') {
+        removedMuseSlotId = parseMuseDesktopPayload(removed.payload)?.slotId ?? null
+      }
       if (v.selectedByScope[removed.scopeKey] === accountId) {
         v.selectedByScope[removed.scopeKey] = null
       }
     })
+    if (removedMuseSlotId) {
+      await deleteProfileSlot(this.getMuseProfilesDir(), removedMuseSlotId)
+    }
     return this.broadcastSnapshot()
   }
 
@@ -310,7 +350,13 @@ export class AccountManager {
 
   async refreshAll(): Promise<AppSnapshot> {
     const snap = await this.store.read()
-    const targets: ProviderId[] = ['codex', 'claude', 'antigravity', ...PROVIDER_ORDER.filter((id) => PROVIDER_META[id].category === 'usage-only' || id === 'muse')]
+    const targets: ProviderId[] = [
+      'codex',
+      'claude',
+      'antigravity',
+      'muse-desktop',
+      ...PROVIDER_ORDER.filter((id) => PROVIDER_META[id].category === 'usage-only' || id === 'muse')
+    ]
     for (const id of targets) {
       await this.store.mutate(async (v) => {
         const loc = PROVIDER_META[id].supportsWsl
@@ -356,6 +402,43 @@ export class AccountManager {
         forceFileStorage: cfg.forceFileStorage === true
       })
     }
+    if (provider === 'muse-desktop') {
+      const hostLoc: RuntimeLocation = { runtime: 'host', wslDistro: null }
+      const profilesDir = this.getMuseProfilesDir()
+      let previousSlotId: string | null = null
+      const active = await readActiveMuseDesktopIdentity().catch(() => null)
+      if (active) {
+        const scopeKey = scopeKeyFor('muse-desktop', hostLoc)
+        const existingSlotId = vault.accounts
+          .filter((a) => a.scopeKey === scopeKey && a.subject === active.userId)
+          .map((a) => parseMuseDesktopPayload(a.payload)?.slotId)
+          .find(Boolean)
+        const captured = await captureMuseDesktopProfile(profilesDir, existingSlotId, {
+          relaunchIfWasRunning: false
+        })
+        previousSlotId = captured.payload.slotId
+        await this.store.mutate((v) => {
+          upsertAccountRecord(
+            v,
+            'muse-desktop',
+            hostLoc,
+            {
+              email: captured.identity.label,
+              subject: captured.identity.userId,
+              planLabel: '桌面端',
+              authMethod: 'desktop-profile',
+              payload: JSON.stringify(captured.payload)
+            },
+            false
+          )
+        })
+        await this.broadcastSnapshot()
+      }
+      return this.signIn.start('muse-desktop', hostLoc, {
+        museProfilesDir: profilesDir,
+        musePreviousSlotId: previousSlotId
+      })
+    }
     return this.signIn.start(provider, loc, { deviceAuth: options?.deviceAuth })
   }
 
@@ -395,6 +478,16 @@ export class AccountManager {
   }
 
   private toSummary(a: StoredAccountRecord, activeId: string | null): SavedAccountSummary {
+    const isActive = a.id === activeId
+    const fallbackUsage =
+      a.provider === 'muse-desktop' && !a.usage
+        ? {
+            status: 'ok' as const,
+            updatedAt: a.updatedAt,
+            summaryText: isActive ? '已登录 · 仅切号' : '快照已就绪',
+            windows: []
+          }
+        : a.usage
     return {
       id: a.id,
       provider: a.provider,
@@ -406,8 +499,8 @@ export class AccountManager {
       createdAt: a.createdAt,
       updatedAt: a.updatedAt,
       paused: a.paused,
-      isActive: a.id === activeId,
-      usage: a.usage,
+      isActive,
+      usage: fallbackUsage,
       meta: a.meta
     }
   }

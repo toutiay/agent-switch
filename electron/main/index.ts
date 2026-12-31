@@ -150,7 +150,7 @@ app.whenReady().then(async () => {
         if (Notification.isSupported()) {
           new Notification({
             title: `已自动切换 ${PROVIDER_META[ev.provider].name} 账户`,
-            body: `${ev.fromLabel} 已用 ${ev.reasonPercent}%，已自动切换至 ${ev.toLabel}`
+            body: `${ev.fromLabel} 剩余仅 ${Math.max(0, 100 - ev.reasonPercent)}%，已自动切换至 ${ev.toLabel}`
           }).show()
         }
       }
@@ -192,6 +192,7 @@ app.whenReady().then(async () => {
     })
 
     void manager.refreshProvider('antigravity').catch(() => undefined)
+    void manager.refreshProvider('muse-desktop').catch(() => undefined)
     void manager.refreshProvider('codex').catch(() => undefined)
   } catch (err) {
     console.error('[AgentSwitch] Startup error:', err)

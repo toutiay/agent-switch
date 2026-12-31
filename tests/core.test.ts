@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import { join } from 'node:path'
 import {
@@ -17,6 +17,14 @@ import { parseClaudeCredential, parseClaudeUsageJson } from '../electron/main/pr
 import { decodeGoKeyringValue, encodeGoKeyringValue } from '../electron/main/platform/macos-keychain'
 import { parseWslListOutput } from '../electron/main/platform/wsl-bridge'
 import { pickNextAutoSwitchCandidate } from '../electron/main/services/auto-switch'
+import {
+  clearLocalStateContents,
+  deleteProfileSlot,
+  readMuseDesktopIdentityFromDir,
+  restoreSlotToLocalState,
+  shouldIncludeInMuseSnapshot,
+  snapshotLocalStateToSlot
+} from '../electron/main/providers/muse-desktop/profile-fs'
 
 function makeJwt(payload: Record<string, unknown>): string {
   const head = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url')
@@ -192,5 +200,66 @@ describe('Platform helpers & Auto-switch', () => {
     const list = [base('a1', 96), base('a2', 10, true), base('a3', 98), base('a4', 22)]
     const picked = pickNextAutoSwitchCandidate(list, 'a1', 95)
     expect(picked?.id).toBe('a4')
+  })
+})
+
+describe('Muse Desktop profile snapshot & restore', () => {
+  it('filters volatile caches while preserving auth and WebView2 cookies', () => {
+    expect(shouldIncludeInMuseSnapshot('auth/defaults.json')).toBe(true)
+    expect(shouldIncludeInMuseSnapshot('auth/muse.auth.tokens/abc.bin')).toBe(true)
+    expect(shouldIncludeInMuseSnapshot('WebView2/EBWebView/Local State')).toBe(true)
+    expect(shouldIncludeInMuseSnapshot('WebView2/EBWebView/WV2Profile_muse-embed/Network/Cookies')).toBe(true)
+    expect(shouldIncludeInMuseSnapshot('logs/debug.jsonl')).toBe(false)
+    expect(shouldIncludeInMuseSnapshot('WebView2/EBWebView/Crashpad/reports')).toBe(false)
+    expect(shouldIncludeInMuseSnapshot('WebView2/EBWebView/Subresource Filter/data')).toBe(false)
+    expect(shouldIncludeInMuseSnapshot('WebView2/EBWebView/WV2Profile_muse-embed/Code Cache/js')).toBe(false)
+  })
+
+  it('snapshots, clears, and switches two Muse desktop accounts cleanly', async () => {
+    const dir = await mkdtemp(join(os.tmpdir(), 'agentswitch-muse-'))
+    try {
+      const localState = join(dir, 'LocalState')
+      const profilesRoot = join(dir, 'profiles')
+
+      const seedAccount = async (userId: string, tokenContent: string) => {
+        await clearLocalStateContents(localState)
+        await mkdir(join(localState, 'auth', 'muse.auth.tokens'), { recursive: true })
+        await mkdir(join(localState, 'WebView2', 'EBWebView', 'WV2Profile_muse-embed', 'Network'), { recursive: true })
+        await mkdir(join(localState, 'logs'), { recursive: true })
+        await writeFile(
+          join(localState, 'auth', 'defaults.json'),
+          JSON.stringify({ muse_has_authenticated: true, muse_sign_in_user: userId, muse_sign_in_at: '1798687695747' })
+        )
+        await writeFile(join(localState, 'auth', 'muse.auth.tokens', 'native.bin'), tokenContent)
+        await writeFile(join(localState, 'WebView2', 'EBWebView', 'Local State'), `key-${userId}`)
+        await writeFile(
+          join(localState, 'WebView2', 'EBWebView', 'WV2Profile_muse-embed', 'Network', 'Cookies'),
+          `cookie-${userId}`
+        )
+        await writeFile(join(localState, 'logs', 'debug.jsonl'), 'should-not-copy')
+      }
+
+      await seedAccount('1411868285335653', 'tok-A')
+      const idA = await readMuseDesktopIdentityFromDir(localState)
+      expect(idA?.userId).toBe('1411868285335653')
+      await snapshotLocalStateToSlot(localState, profilesRoot, 'muse-A')
+
+      await seedAccount('2999000111222333', 'tok-B')
+      await snapshotLocalStateToSlot(localState, profilesRoot, 'muse-B')
+
+      await restoreSlotToLocalState(localState, profilesRoot, 'muse-A')
+      expect((await readMuseDesktopIdentityFromDir(localState))?.userId).toBe('1411868285335653')
+      expect(await readFile(join(localState, 'auth', 'muse.auth.tokens', 'native.bin'), 'utf8')).toBe('tok-A')
+      expect(await readFile(join(localState, 'WebView2', 'EBWebView', 'Local State'), 'utf8')).toBe('key-1411868285335653')
+
+      await restoreSlotToLocalState(localState, profilesRoot, 'muse-B')
+      expect((await readMuseDesktopIdentityFromDir(localState))?.userId).toBe('2999000111222333')
+      expect(await readFile(join(localState, 'auth', 'muse.auth.tokens', 'native.bin'), 'utf8')).toBe('tok-B')
+
+      await deleteProfileSlot(profilesRoot, 'muse-B')
+      await expect(restoreSlotToLocalState(localState, profilesRoot, 'muse-B')).rejects.toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

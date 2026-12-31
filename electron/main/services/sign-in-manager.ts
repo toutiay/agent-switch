@@ -6,12 +6,19 @@ import { join } from 'node:path'
 import type { ProviderId, RuntimeLocation, SignInFlowStatus } from '../../../shared/types'
 import { readTextSafe } from '../platform/fs-utils'
 import { resolveCommandPath } from '../platform/exec'
+import {
+  isMuseDesktopSignInSettled,
+  prepareMuseDesktopForNewSignIn,
+  restoreMuseDesktopSlotAndLaunch
+} from '../providers/muse-desktop/service'
 
 type ActiveFlow = {
   status: SignInFlowStatus
   child: ChildProcessWithoutNullStreams | null
   tempDir: string | null
   timer: ReturnType<typeof setTimeout> | null
+  pollTimer?: ReturnType<typeof setInterval> | null
+  museRollback?: { profilesRoot: string; slotId: string | null }
 }
 
 export type SignInCompletedPayload = {
@@ -38,8 +45,19 @@ export class SignInManager {
   async start(
     provider: ProviderId,
     location: RuntimeLocation,
-    options: { deviceAuth?: boolean; forceFileStorage?: boolean } = {}
+    options: {
+      deviceAuth?: boolean
+      forceFileStorage?: boolean
+      museProfilesDir?: string
+      musePreviousSlotId?: string | null
+    } = {}
   ): Promise<SignInFlowStatus> {
+    if (provider === 'muse-desktop') {
+      return this.startMuseDesktopFlow(
+        options.museProfilesDir || '',
+        options.musePreviousSlotId ?? null
+      )
+    }
     if (location.runtime === 'wsl') {
       throw new Error('WSL 环境请先在对应 WSL 终端内完成 CLI 登录，然后点击“保存当前登录”导入。')
     }
@@ -185,24 +203,134 @@ export class SignInManager {
     }
   }
 
+  dispose(): void {
+    if (!this.active) return
+    if (this.active.timer) clearTimeout(this.active.timer)
+    if (this.active.pollTimer) clearInterval(this.active.pollTimer)
+    try {
+      this.active.child?.kill()
+    } catch {
+      // ignore
+    }
+    this.active = null
+  }
+
   async cancel(flowId: string): Promise<void> {
     if (!this.active || this.active.status.flowId !== flowId) return
     const flow = this.active
     flow.status.phase = 'cancelled'
     flow.status.message = '已取消登录。'
     if (flow.timer) clearTimeout(flow.timer)
+    if (flow.pollTimer) clearInterval(flow.pollTimer)
     try {
       flow.child?.kill()
     } catch {
       // ignore
+    }
+    if (flow.museRollback?.slotId && flow.museRollback.profilesRoot) {
+      flow.status.message = '已取消登录，正在恢复原 Muse 桌面端账号...'
+      this.emitStatus({ ...flow.status })
+      await restoreMuseDesktopSlotAndLaunch(
+        flow.museRollback.profilesRoot,
+        flow.museRollback.slotId
+      ).catch(() => undefined)
+      flow.status.message = '已取消登录并恢复原 Muse 桌面端账号。'
     }
     this.emitStatus({ ...flow.status })
     await this.cleanupTemp(flow)
     this.active = null
   }
 
+  private async startMuseDesktopFlow(
+    profilesRoot: string,
+    previousSlotId: string | null
+  ): Promise<SignInFlowStatus> {
+    if (this.active && !['signedIn', 'failed', 'cancelled', 'idle'].includes(this.active.status.phase)) {
+      throw new Error('已有正在进行的登录流程，请先完成或取消。')
+    }
+    const flowId = randomUUID()
+    const status: SignInFlowStatus = {
+      flowId,
+      provider: 'muse-desktop',
+      phase: 'starting',
+      authUrl: null,
+      deviceCode: null,
+      needsCodePaste: false,
+      message: '正在关闭并重置 Muse 桌面端为未登录状态...',
+      error: null
+    }
+    const flow: ActiveFlow = {
+      status,
+      child: null,
+      tempDir: null,
+      timer: null,
+      pollTimer: null,
+      museRollback: { profilesRoot, slotId: previousSlotId }
+    }
+    this.active = flow
+    this.emitStatus({ ...status })
+
+    let localStateDir = ''
+    try {
+      const prep = await prepareMuseDesktopForNewSignIn()
+      localStateDir = prep.localStateDir
+    } catch (err) {
+      this.failFlow(flow, err instanceof Error ? err.message : '启动 Muse 桌面端失败')
+      return { ...flow.status }
+    }
+
+    flow.status.phase = 'waiting'
+    flow.status.message = previousSlotId
+      ? '已自动备份原账号并打开 Muse 桌面端未登录界面。请在 Muse 窗口完成新账号登录，完成后将自动捕获保存（点击取消可恢复原账号）。'
+      : '已打开 Muse 桌面端未登录界面。请在 Muse 窗口完成登录，完成后将自动捕获保存。'
+    this.emitStatus({ ...flow.status })
+
+    flow.timer = setTimeout(() => {
+      if (this.active?.status.flowId === flowId) {
+        if (flow.pollTimer) clearInterval(flow.pollTimer)
+        this.failFlow(flow, '等待 Muse 桌面端登录超时（5 分钟内未检测到登录完成）。')
+      }
+    }, 300_000)
+
+    let checking = false
+    flow.pollTimer = setInterval(() => {
+      if (checking || this.active?.status.flowId !== flowId || flow.status.phase !== 'waiting') return
+      checking = true
+      void (async () => {
+        try {
+          const settled = await isMuseDesktopSignInSettled(localStateDir)
+          if (!settled || this.active?.status.flowId !== flowId || flow.status.phase !== 'waiting') {
+            return
+          }
+          if (flow.pollTimer) clearInterval(flow.pollTimer)
+          if (flow.timer) clearTimeout(flow.timer)
+          flow.status.phase = 'verifying'
+          flow.status.message = `检测到已登录 ${settled.label}，正在保存账号快照...`
+          this.emitStatus({ ...flow.status })
+          await this.onCompleted({
+            provider: 'muse-desktop',
+            rawCredential: null,
+            capturedInHost: true
+          })
+          flow.status.phase = 'signedIn'
+          flow.status.message = `新账号 ${settled.label} 已登录并保存到多账号库！`
+          this.emitStatus({ ...flow.status })
+        } catch (err) {
+          if (flow.pollTimer) clearInterval(flow.pollTimer)
+          if (flow.timer) clearTimeout(flow.timer)
+          this.failFlow(flow, err instanceof Error ? err.message : '保存 Muse 桌面端新账号失败')
+        } finally {
+          checking = false
+        }
+      })()
+    }, 1_500)
+
+    return { ...flow.status }
+  }
+
   private failFlow(flow: ActiveFlow, error: string): void {
     if (flow.timer) clearTimeout(flow.timer)
+    if (flow.pollTimer) clearInterval(flow.pollTimer)
     flow.status.phase = 'failed'
     flow.status.error = error
     flow.status.message = error

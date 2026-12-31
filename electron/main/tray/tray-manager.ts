@@ -69,7 +69,7 @@ export class TrayManager {
       { type: 'separator' }
     ]
 
-    const switchable: ProviderId[] = ['antigravity', 'codex', 'claude', 'opencode', 'devin', 'muse']
+    const switchable: ProviderId[] = ['antigravity', 'muse-desktop', 'codex', 'claude', 'opencode', 'devin', 'muse']
     let addedAny = false
 
     for (const id of switchable) {
@@ -79,13 +79,17 @@ export class TrayManager {
       const active = state.accounts.find((a) => a.isActive)
       const activeName = active?.displayName || active?.email || '未选中'
       const topWin = active?.usage?.windows?.[0] ?? state.usage?.windows?.[0]
-      const pctSuffix = topWin ? ` · ${topWin.label} ${topWin.usedPercent}%` : ''
+      const pctSuffix = topWin
+        ? ` · ${topWin.label} 剩余 ${Math.max(0, Math.min(100, 100 - topWin.usedPercent))}%`
+        : ''
 
       items.push({
         label: `${PROVIDER_META[id].name} (${activeName}${pctSuffix})`,
         submenu: state.accounts.map((acc) => {
           const w = acc.usage?.windows?.[0]
-          const uStr = w ? `  [${w.label} ${w.usedPercent}%]` : ''
+          const uStr = w
+            ? `  [${w.label} 剩余 ${Math.max(0, Math.min(100, 100 - w.usedPercent))}%]`
+            : ''
           return {
             label: `${acc.displayName || acc.email || acc.id.slice(0, 8)}${uStr}`,
             type: 'radio',

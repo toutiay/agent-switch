@@ -44,7 +44,11 @@ export async function getManagedDefaultFilePath(provider: ManagedDataProviderId)
   if (provider === 'devin') {
     return join(dataHome, 'devin', 'credentials.toml')
   }
-  return join(resolveConfigHome(), 'muse', 'auth.json')
+  const xdgMuse = join(os.homedir(), '.config', 'muse', 'auth.json')
+  const appDataMuse = join(resolveConfigHome(), 'muse', 'auth.json')
+  if (await fileExists(xdgMuse)) return xdgMuse
+  if (await fileExists(appDataMuse)) return appDataMuse
+  return xdgMuse
 }
 
 export async function captureManagedCredential(

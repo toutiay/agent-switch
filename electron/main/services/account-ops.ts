@@ -33,6 +33,12 @@ import {
   fetchMuseUsage,
   restoreManagedCredential
 } from '../providers/managed/service'
+import {
+  fetchMuseDesktopStatus,
+  parseMuseDesktopPayload,
+  readActiveMuseDesktopIdentity,
+  switchMuseDesktopProfile
+} from '../providers/muse-desktop/service'
 import { fetchUsageOnlyProvider } from '../providers/usage/usage-providers-b'
 
 export function matchAccountInList(
@@ -115,6 +121,31 @@ export async function detectNativeLogin(
       matchedAccountId: matched?.id ?? null
     }
   }
+  if (provider === 'muse-desktop') {
+    const active = await readActiveMuseDesktopIdentity().catch(() => null)
+    if (!active) {
+      return {
+        detected: false,
+        email: null,
+        subject: null,
+        planLabel: null,
+        authMethod: null,
+        matchedAccountId: null
+      }
+    }
+    const matched = matchAccountInList(accounts, {
+      subject: active.userId,
+      email: active.label
+    })
+    return {
+      detected: true,
+      email: active.label,
+      subject: active.userId,
+      planLabel: '桌面端',
+      authMethod: 'desktop-profile',
+      matchedAccountId: matched?.id ?? null
+    }
+  }
   if (PROVIDER_META[provider].category === 'managed-data') {
     const snap = await captureManagedCredential(provider as ManagedDataProviderId).catch(() => null)
     if (!snap) return { detected: false, email: null, subject: null, planLabel: null, authMethod: null, matchedAccountId: null }
@@ -190,7 +221,8 @@ export async function switchNativeCredential(
   vault: VaultData,
   provider: ProviderId,
   location: RuntimeLocation,
-  target: StoredAccountRecord
+  target: StoredAccountRecord,
+  options: { museProfilesDir?: string } = {}
 ): Promise<void> {
   const config = vault.providerConfigs[provider] ?? {}
   if (provider === 'antigravity') {
@@ -255,6 +287,37 @@ export async function switchNativeCredential(
       )
     }
     await writeActiveClaudeAuth(location, target.payload)
+    return
+  }
+
+  if (provider === 'muse-desktop') {
+    if (!options.museProfilesDir) {
+      throw new Error('缺少 Muse 桌面端快照存储目录。')
+    }
+    const scopeKey = scopeKeyFor(provider, location)
+    const scoped = vault.accounts.filter((a) => a.scopeKey === scopeKey)
+    await switchMuseDesktopProfile(options.museProfilesDir, target.payload, {
+      autoRelaunch: config.disableAutoRelaunch !== true,
+      existingSlotForUser: (uid) => {
+        const hit = scoped.find((a) => a.subject === uid)
+        return hit ? parseMuseDesktopPayload(hit.payload)?.slotId : undefined
+      },
+      beforeSwitchAutoSave: (current, payload) => {
+        upsertAccountRecord(
+          vault,
+          provider,
+          location,
+          {
+            email: current.label,
+            subject: current.userId,
+            planLabel: '桌面端',
+            authMethod: 'desktop-profile',
+            payload: JSON.stringify(payload)
+          },
+          false
+        )
+      }
+    })
     return
   }
 
@@ -333,6 +396,23 @@ export async function refreshProviderUsageData(
     }
     vault.providerUsageCache[scopeKey] = activeSnap
     return activeSnap
+  }
+
+  if (provider === 'muse-desktop') {
+    const snap = await fetchMuseDesktopStatus()
+    vault.providerUsageCache[scopeKey] = snap
+    const active = await readActiveMuseDesktopIdentity().catch(() => null)
+    const now = Date.now()
+    for (const acc of scoped) {
+      const isCurrent = Boolean(active && acc.subject === active.userId)
+      acc.usage = {
+        status: 'ok',
+        updatedAt: now,
+        summaryText: isCurrent ? snap.summaryText || '运行中 · 仅切号' : '快照已就绪',
+        windows: []
+      }
+    }
+    return snap
   }
 
   if (provider === 'muse') {

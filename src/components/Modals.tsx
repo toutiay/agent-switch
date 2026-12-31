@@ -203,7 +203,7 @@ export const AppPreferencesModal: React.FC<{
   onClose: () => void
   onSave: (patch: Partial<AppSettings>) => Promise<void>
 }> = ({ settings, encryptionKind, onClose, onSave }) => {
-  const [threshold, setThreshold] = useState(settings.autoSwitch.thresholdPercent)
+  const [minRemaining, setMinRemaining] = useState(Math.max(0, Math.min(50, 100 - settings.autoSwitch.thresholdPercent)))
   const [pollMin, setPollMin] = useState(Math.max(1, Math.round(settings.autoSwitch.pollIntervalSeconds / 60)))
   const [minimizeToTray, setMinimizeToTray] = useState(settings.minimizeToTray)
   const [launchAtLogin, setLaunchAtLogin] = useState(settings.launchAtLogin)
@@ -216,7 +216,7 @@ export const AppPreferencesModal: React.FC<{
       theme,
       autoSwitch: {
         ...settings.autoSwitch,
-        thresholdPercent: Math.max(50, Math.min(100, threshold)),
+        thresholdPercent: 100 - Math.max(0, Math.min(50, minRemaining)),
         pollIntervalSeconds: Math.max(60, pollMin * 60)
       }
     })
@@ -239,14 +239,14 @@ export const AppPreferencesModal: React.FC<{
         </div>
 
         <div className="field-group">
-          <label className="field-label">自动切换触发阈值（已用百分比 %）</label>
+          <label className="field-label">自动切换触发阈值（剩余额度低于 %）</label>
           <input
             className="field-input"
             type="number"
-            min={50}
-            max={100}
-            value={threshold}
-            onChange={(e) => setThreshold(Number(e.target.value))}
+            min={0}
+            max={50}
+            value={minRemaining}
+            onChange={(e) => setMinRemaining(Number(e.target.value))}
           />
         </div>
 

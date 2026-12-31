@@ -1,5 +1,5 @@
 export type AccountSwitchProviderId = 'codex' | 'claude' | 'antigravity'
-export type ManagedDataProviderId = 'opencode' | 'devin' | 'muse'
+export type ManagedDataProviderId = 'opencode' | 'devin' | 'muse' | 'muse-desktop'
 export type UsageOnlyProviderId =
   | 'gemini'
   | 'grok'

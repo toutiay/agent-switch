@@ -86,6 +86,19 @@ export const ProviderIcon: React.FC<{ id: ProviderId; size?: number }> = ({ id, 
           <circle cx="12" cy="12" r="2.2" fill="#0ea5e9" />
         </svg>
       )
+    case 'muse-desktop':
+      return (
+        <svg width={s} height={s} viewBox="0 0 24 24" fill="none">
+          <rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="#eff6ff" stroke="#bfdbfe" strokeWidth="1" />
+          <path
+            d="M5.5 16.5C6.5 12 7.8 7.5 9.1 7.5C10.1 7.5 10.2 14.2 11.2 14.2C12.3 14.2 13.7 7.5 14.9 7.5C16.1 7.5 15.9 15.5 17.2 15.5C17.9 15.5 18.4 14.3 18.8 13.2"
+            stroke="#0064e0"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      )
     case 'muse':
       return (
         <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="#7c3aed" strokeWidth="2" strokeLinecap="round">

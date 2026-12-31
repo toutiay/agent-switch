@@ -26,6 +26,7 @@ export const PROVIDER_ORDER: readonly ProviderId[] = [
   'codex',
   'claude',
   'antigravity',
+  'muse-desktop',
   'gemini',
   'grok',
   'opencode',
@@ -152,16 +153,35 @@ export const PROVIDER_META: Record<ProviderId, ProviderMeta> = {
     loginHint: '登录本地 Devin CLI 后点击“保存当前登录”即可多账号切换',
     configFields: []
   },
+  'muse-desktop': {
+    id: 'muse-desktop',
+    name: 'Muse 桌面端',
+    category: 'managed-data',
+    description: '管理多个 Muse from Meta 微软商店桌面端账号。通过 LocalState 凭据与 WebView2 会话快照一键切换并自动重启。',
+    accentColor: '#0064e0',
+    supportsWsl: false,
+    supportsInAppLogin: true,
+    supportsSaveCurrent: true,
+    loginHint: '点击“保存当前登录”存入当前 Muse 桌面端账号，或点击“登录新账号”隔离登录其他 Meta 账号',
+    configFields: [
+      {
+        key: 'disableAutoRelaunch',
+        label: '切换账号后不自动重启 Muse 桌面端',
+        type: 'boolean',
+        help: '默认切换完账号会自动重新打开 Muse from Meta 桌面端；勾选后仅替换本地快照，需手动启动'
+      }
+    ]
+  },
   muse: {
     id: 'muse',
-    name: 'Muse',
+    name: 'Muse CLI',
     category: 'managed-data',
-    description: '托管多账号。捕获与切换本地 Muse auth.json，并通过 muse usage --json 查询配额。',
+    description: '托管多账号（Muse Code CLI）。捕获与切换本地 Muse CLI auth.json，并通过 muse usage --json 查询配额。',
     accentColor: '#7c3aed',
     supportsWsl: false,
     supportsInAppLogin: false,
     supportsSaveCurrent: true,
-    loginHint: '登录本地 Muse CLI 后点击“保存当前登录”即可切换并查额度',
+    loginHint: '登录本地 Muse Code CLI 后点击“保存当前登录”即可切换并查额度',
     configFields: []
   },
   minimax: {

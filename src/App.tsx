@@ -9,6 +9,7 @@ const DEFAULT_PINNED: readonly ProviderId[] = [
   'codex',
   'claude',
   'antigravity',
+  'muse-desktop',
   'grok',
   'opencode-go',
   'minimax',
@@ -19,7 +20,7 @@ const DEFAULT_PINNED: readonly ProviderId[] = [
 export default function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null)
   const [query, setQuery] = useState('')
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({ antigravity: true })
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ antigravity: true, 'muse-desktop': true })
   const [showMore, setShowMore] = useState(false)
   const [refreshingAll, setRefreshingAll] = useState(false)
   const [refreshingMap, setRefreshingMap] = useState<Record<string, boolean>>({})
@@ -281,7 +282,7 @@ export default function App() {
             自动切换账户 <span className="pill-tag">测试版</span>
           </div>
           <div className="control-desc">
-            达到用量上限（当前阈值 {autoSwitch.thresholdPercent}%）时自动尝试切换至下一个可用账户
+            剩余额度低于 {Math.max(0, 100 - autoSwitch.thresholdPercent)}% 时自动尝试切换至下一个可用账户
           </div>
         </div>
         <button
