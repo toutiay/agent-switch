@@ -1,11 +1,42 @@
 import { app, BrowserWindow, ipcMain, Notification, shell } from 'electron'
-import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
 import { IPC_CHANNELS } from '../../shared/ipc'
 import { PROVIDER_META } from '../../shared/providers'
 import { EncryptedVaultStore } from './storage/vault'
 import { createElectronSecretSealer } from './storage/electron-sealer'
 import { AccountManager } from './services/account-manager'
 import { TrayManager } from './tray/tray-manager'
+
+/**
+ * Electron 35 (Chromium 134+) runs Windows GPU & Renderer processes inside an AppContainer
+ * sandbox that requires read+execute access for ALL APPLICATION PACKAGES (S-1-15-2-1) on the
+ * executable directory. Per-user AppData\Local\Programs and %TEMP% (portable) folders often
+ * omit this ACE, causing GPU/Renderer crashes (-2147483645). Grant RX before spawning children.
+ */
+function ensureWindowsAppContainerReadAccess(): void {
+  if (process.platform !== 'win32' || !app.isPackaged) return
+  try {
+    const execDir = dirname(process.execPath)
+    const acl = execFileSync('icacls.exe', [execDir], {
+      encoding: 'utf8',
+      timeout: 3_000,
+      windowsHide: true
+    })
+    if (/ALL APPLICATION PACKAGES|S-1-15-2-1|BUILTIN\\Users/i.test(acl)) {
+      return
+    }
+    execFileSync(
+      'icacls.exe',
+      [execDir, '/grant', '*S-1-15-2-1:(OI)(CI)(RX)', '/T', '/C', '/Q'],
+      { stdio: 'ignore', timeout: 10_000, windowsHide: true }
+    )
+  } catch {
+    // Non-fatal: continue startup if ACL inspection or grant is restricted.
+  }
+}
+
+ensureWindowsAppContainerReadAccess()
 
 let mainWindow: BrowserWindow | null = null
 let manager: AccountManager | null = null
