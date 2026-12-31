@@ -1,4 +1,5 @@
 import { Menu, Tray, nativeImage, type MenuItemConstructorOptions } from 'electron'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AppSnapshot, ProviderId } from '../../../shared/types'
 import { PROVIDER_META } from '../../../shared/providers'
@@ -11,6 +12,18 @@ export type TrayCallbacks = {
   onQuit: () => void
 }
 
+export function loadIconFromAssets(assetsDir: string, fileName: string): Electron.NativeImage {
+  const iconPath = join(assetsDir, fileName)
+  try {
+    const buf = readFileSync(iconPath)
+    const img = nativeImage.createFromBuffer(buf)
+    if (!img.isEmpty()) return img
+  } catch {
+    // fallback below
+  }
+  return nativeImage.createFromPath(iconPath)
+}
+
 export class TrayManager {
   private tray: Tray | null = null
 
@@ -19,15 +32,33 @@ export class TrayManager {
     private readonly callbacks: TrayCallbacks
   ) {}
 
-  init(initialSnapshot: AppSnapshot): void {
-    const iconPath = join(this.assetsDir, 'tray-icon.png')
-    const img = nativeImage.createFromPath(iconPath)
-    const trayImg = process.platform === 'darwin' ? img.resize({ width: 18, height: 18 }) : img.resize({ width: 16, height: 16 })
+  init(initialSnapshot?: AppSnapshot | null): void {
+    if (this.tray) {
+      if (initialSnapshot) this.update(initialSnapshot)
+      return
+    }
+    const img = loadIconFromAssets(this.assetsDir, 'tray-icon.png')
+    const trayImg =
+      process.platform === 'darwin'
+        ? img.resize({ width: 18, height: 18 })
+        : img.resize({ width: 16, height: 16 })
     this.tray = new Tray(trayImg)
     this.tray.setToolTip('AgentSwitch — AI 账户快速切换')
     this.tray.on('click', () => this.callbacks.onOpenWindow())
     this.tray.on('double-click', () => this.callbacks.onOpenWindow())
-    this.update(initialSnapshot)
+    if (initialSnapshot) {
+      this.update(initialSnapshot)
+    } else {
+      this.tray.setContextMenu(
+        Menu.buildFromTemplate([
+          { label: '打开 AgentSwitch 主界面', click: () => this.callbacks.onOpenWindow() },
+          { type: 'separator' },
+          { label: '正在加载账户...', enabled: false },
+          { type: 'separator' },
+          { label: '退出 AgentSwitch', click: () => this.callbacks.onQuit() }
+        ])
+      )
+    }
   }
 
   update(snapshot: AppSnapshot): void {

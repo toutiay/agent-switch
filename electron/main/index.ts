@@ -6,7 +6,7 @@ import { PROVIDER_META } from '../../shared/providers'
 import { EncryptedVaultStore } from './storage/vault'
 import { createElectronSecretSealer } from './storage/electron-sealer'
 import { AccountManager } from './services/account-manager'
-import { TrayManager } from './tray/tray-manager'
+import { loadIconFromAssets, TrayManager } from './tray/tray-manager'
 
 /**
  * Electron 35 (Chromium 134+) runs Windows GPU & Renderer processes inside an AppContainer
@@ -42,6 +42,7 @@ let mainWindow: BrowserWindow | null = null
 let manager: AccountManager | null = null
 let trayManager: TrayManager | null = null
 let isQuitting = false
+let minimizeToTray = true
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
@@ -69,7 +70,7 @@ function createWindow(): void {
     minWidth: 680,
     minHeight: 540,
     title: 'AgentSwitch — AI 账户与用量管理',
-    icon: join(getAssetsDir(), 'icon.png'),
+    icon: loadIconFromAssets(getAssetsDir(), 'icon.png'),
     backgroundColor: '#f7f8fa',
     autoHideMenuBar: true,
     webPreferences: {
@@ -79,10 +80,9 @@ function createWindow(): void {
     }
   })
 
-  mainWindow.on('close', async (e) => {
-    if (isQuitting) return
-    const snap = await manager?.getSnapshot().catch(() => null)
-    if (snap?.settings.minimizeToTray !== false) {
+  // Must call e.preventDefault() synchronously — async handlers miss the close tick and quit the app.
+  mainWindow.on('close', (e) => {
+    if (!isQuitting && minimizeToTray) {
       e.preventDefault()
       mainWindow?.hide()
     }
@@ -107,6 +107,7 @@ function registerIpc(mgr: AccountManager): void {
   ipcMain.handle(IPC_CHANNELS.setLocation, (_e, loc) => mgr.setLocation(loc))
   ipcMain.handle(IPC_CHANNELS.updateSettings, async (_e, patch) => {
     const snap = await mgr.updateSettings(patch)
+    minimizeToTray = snap.settings.minimizeToTray !== false
     if (typeof patch?.launchAtLogin === 'boolean') {
       try {
         app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin })
@@ -155,10 +156,6 @@ app.whenReady().then(async () => {
       }
     )
     registerIpc(manager)
-    createWindow()
-
-    await manager.init()
-    const initialSnap = await manager.getSnapshot(true)
     trayManager = new TrayManager(getAssetsDir(), {
       onOpenWindow: () => showMainWindow(),
       onSelectAccount: async (provider, accountId) => {
@@ -179,10 +176,17 @@ app.whenReady().then(async () => {
         app.quit()
       }
     })
-    trayManager.init(initialSnap)
+    trayManager.init()
+    createWindow()
+
+    await manager.init()
+    const initialSnap = await manager.getSnapshot(true)
+    minimizeToTray = initialSnap.settings.minimizeToTray !== false
+    trayManager.update(initialSnap)
     mainWindow?.webContents.send(IPC_CHANNELS.snapshotUpdated, initialSnap)
 
     manager.onSnapshot((snap) => {
+      minimizeToTray = snap.settings.minimizeToTray !== false
       trayManager?.update(snap)
       mainWindow?.webContents.send(IPC_CHANNELS.snapshotUpdated, snap)
     })
@@ -192,6 +196,12 @@ app.whenReady().then(async () => {
   } catch (err) {
     console.error('[AgentSwitch] Startup error:', err)
     if (!mainWindow) createWindow()
+  }
+})
+
+app.on('window-all-closed', () => {
+  if (!minimizeToTray && process.platform !== 'darwin') {
+    app.quit()
   }
 })
 
