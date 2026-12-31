@@ -1,0 +1,166 @@
+import { app, BrowserWindow, ipcMain, Notification, shell } from 'electron'
+import { join } from 'node:path'
+import { IPC_CHANNELS } from '../../shared/ipc'
+import { PROVIDER_META } from '../../shared/providers'
+import { EncryptedVaultStore } from './storage/vault'
+import { createElectronSecretSealer } from './storage/electron-sealer'
+import { AccountManager } from './services/account-manager'
+import { TrayManager } from './tray/tray-manager'
+
+let mainWindow: BrowserWindow | null = null
+let manager: AccountManager | null = null
+let trayManager: TrayManager | null = null
+let isQuitting = false
+
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+}
+
+function getAssetsDir(): string {
+  return app.isPackaged ? join(process.resourcesPath, 'app.asar', 'assets') : join(app.getAppPath(), 'assets')
+}
+
+function showMainWindow(): void {
+  if (!mainWindow) {
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 960,
+    height: 760,
+    minWidth: 680,
+    minHeight: 540,
+    title: 'AgentSwitch — AI 账户与用量管理',
+    icon: join(getAssetsDir(), 'icon.png'),
+    backgroundColor: '#f7f8fa',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '..', 'preload', 'index.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+
+  mainWindow.on('close', async (e) => {
+    if (isQuitting) return
+    const snap = await manager?.getSnapshot().catch(() => null)
+    if (snap?.settings.minimizeToTray !== false) {
+      e.preventDefault()
+      mainWindow?.hide()
+    }
+  })
+
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL
+  if (devUrl) {
+    void mainWindow.loadURL(devUrl)
+  } else {
+    void mainWindow.loadFile(join(app.getAppPath(), 'dist', 'index.html'))
+  }
+}
+
+function registerIpc(mgr: AccountManager): void {
+  ipcMain.handle(IPC_CHANNELS.getSnapshot, () => mgr.getSnapshot())
+  ipcMain.handle(IPC_CHANNELS.refreshAll, () => mgr.refreshAll())
+  ipcMain.handle(IPC_CHANNELS.refreshProvider, (_e, p) => mgr.refreshProvider(p))
+  ipcMain.handle(IPC_CHANNELS.setLocation, (_e, loc) => mgr.setLocation(loc))
+  ipcMain.handle(IPC_CHANNELS.updateSettings, async (_e, patch) => {
+    const snap = await mgr.updateSettings(patch)
+    if (typeof patch?.launchAtLogin === 'boolean') {
+      try {
+        app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin })
+      } catch {
+        // ignore unsupported platform error
+      }
+    }
+    return snap
+  })
+  ipcMain.handle(IPC_CHANNELS.saveProviderConfig, (_e, p, cfg) => mgr.saveProviderConfig(p, cfg))
+  ipcMain.handle(IPC_CHANNELS.saveCurrentLogin, (_e, p) => mgr.saveCurrentLogin(p))
+  ipcMain.handle(IPC_CHANNELS.selectAccount, (_e, p, id) => mgr.selectAccount(p, id))
+  ipcMain.handle(IPC_CHANNELS.renameAccount, (_e, p, id, name) => mgr.renameAccount(p, id, name))
+  ipcMain.handle(IPC_CHANNELS.togglePauseAccount, (_e, p, id, paused) =>
+    mgr.togglePauseAccount(p, id, paused)
+  )
+  ipcMain.handle(IPC_CHANNELS.reorderAccounts, (_e, p, ids) => mgr.reorderAccounts(p, ids))
+  ipcMain.handle(IPC_CHANNELS.removeAccount, (_e, p, id) => mgr.removeAccount(p, id))
+  ipcMain.handle(IPC_CHANNELS.startSignIn, (_e, p, opts) => mgr.startSignIn(p, opts))
+  ipcMain.handle(IPC_CHANNELS.submitSignInCode, (_e, flowId, input) =>
+    mgr.signIn.submitCode(flowId, input)
+  )
+  ipcMain.handle(IPC_CHANNELS.cancelSignIn, (_e, flowId) => mgr.signIn.cancel(flowId))
+  ipcMain.handle(IPC_CHANNELS.openExternalUrl, (_e, url: string) => {
+    if (/^https?:\/\//i.test(url)) return shell.openExternal(url)
+    return Promise.resolve()
+  })
+}
+
+app.on('second-instance', () => showMainWindow())
+
+app.whenReady().then(async () => {
+  const vaultPath = join(app.getPath('userData'), 'vault.enc')
+  const store = new EncryptedVaultStore(vaultPath, createElectronSecretSealer(vaultPath))
+  manager = new AccountManager(
+    store,
+    (status) => mainWindow?.webContents.send(IPC_CHANNELS.signInStatusUpdated, status),
+    (ev) => {
+      if (Notification.isSupported()) {
+        new Notification({
+          title: `已自动切换 ${PROVIDER_META[ev.provider].name} 账户`,
+          body: `${ev.fromLabel} 已用 ${ev.reasonPercent}%，已自动切换至 ${ev.toLabel}`
+        }).show()
+      }
+    }
+  )
+  await manager.init()
+  registerIpc(manager)
+
+  const initialSnap = await manager.getSnapshot()
+  trayManager = new TrayManager(getAssetsDir(), {
+    onOpenWindow: () => showMainWindow(),
+    onSelectAccount: async (provider, accountId) => {
+      await manager?.selectAccount(provider, accountId)
+    },
+    onRefreshAll: async () => {
+      await manager?.refreshAll()
+    },
+    onToggleAutoSwitch: async (enabled) => {
+      const latest = await manager?.getSnapshot()
+      if (!latest) return
+      await manager?.updateSettings({
+        autoSwitch: { ...latest.settings.autoSwitch, enabled }
+      })
+    },
+    onQuit: () => {
+      isQuitting = true
+      app.quit()
+    }
+  })
+  trayManager.init(initialSnap)
+
+  manager.onSnapshot((snap) => {
+    trayManager?.update(snap)
+    mainWindow?.webContents.send(IPC_CHANNELS.snapshotUpdated, snap)
+  })
+
+  createWindow()
+  void manager.refreshProvider('antigravity').catch(() => undefined)
+  void manager.refreshProvider('codex').catch(() => undefined)
+})
+
+app.on('activate', () => showMainWindow())
+app.on('before-quit', () => {
+  isQuitting = true
+  manager?.dispose()
+  trayManager?.destroy()
+})
