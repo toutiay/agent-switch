@@ -87,9 +87,9 @@ export class AccountManager {
     return snap
   }
 
-  async getSnapshot(): Promise<AppSnapshot> {
+  async getSnapshot(refreshWsl = false): Promise<AppSnapshot> {
     const vault = await this.store.read()
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' && (refreshWsl || this.cachedDistros.length === 0)) {
       this.cachedDistros = await listWslDistros()
     }
     const loc = vault.settings.location

@@ -47,6 +47,22 @@ describe('EncryptedVaultStore', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('recovers gracefully by backing up corrupted vault files instead of crashing', async () => {
+    const dir = await mkdtemp(join(os.tmpdir(), 'agentswitch-corrupt-'))
+    try {
+      const vaultFile = join(dir, 'vault.enc')
+      const { writeFile, readdir } = await import('node:fs/promises')
+      await writeFile(vaultFile, Buffer.from('not-valid-ciphertext'))
+      const store = new EncryptedVaultStore(vaultFile, createLocalAesFallbackSealer(vaultFile))
+      const recovered = await store.read()
+      expect(recovered.accounts).toEqual([])
+      const files = await readdir(dir)
+      expect(files.some((f) => f.includes('.corrupt.') && f.endsWith('.bak'))).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('Antigravity codec & usage parser', () => {

@@ -139,54 +139,60 @@ function registerIpc(mgr: AccountManager): void {
 app.on('second-instance', () => showMainWindow())
 
 app.whenReady().then(async () => {
-  const vaultPath = join(app.getPath('userData'), 'vault.enc')
-  const store = new EncryptedVaultStore(vaultPath, createElectronSecretSealer(vaultPath))
-  manager = new AccountManager(
-    store,
-    (status) => mainWindow?.webContents.send(IPC_CHANNELS.signInStatusUpdated, status),
-    (ev) => {
-      if (Notification.isSupported()) {
-        new Notification({
-          title: `已自动切换 ${PROVIDER_META[ev.provider].name} 账户`,
-          body: `${ev.fromLabel} 已用 ${ev.reasonPercent}%，已自动切换至 ${ev.toLabel}`
-        }).show()
+  try {
+    const vaultPath = join(app.getPath('userData'), 'vault.enc')
+    const store = new EncryptedVaultStore(vaultPath, createElectronSecretSealer(vaultPath))
+    manager = new AccountManager(
+      store,
+      (status) => mainWindow?.webContents.send(IPC_CHANNELS.signInStatusUpdated, status),
+      (ev) => {
+        if (Notification.isSupported()) {
+          new Notification({
+            title: `已自动切换 ${PROVIDER_META[ev.provider].name} 账户`,
+            body: `${ev.fromLabel} 已用 ${ev.reasonPercent}%，已自动切换至 ${ev.toLabel}`
+          }).show()
+        }
       }
-    }
-  )
-  await manager.init()
-  registerIpc(manager)
+    )
+    registerIpc(manager)
+    createWindow()
 
-  const initialSnap = await manager.getSnapshot()
-  trayManager = new TrayManager(getAssetsDir(), {
-    onOpenWindow: () => showMainWindow(),
-    onSelectAccount: async (provider, accountId) => {
-      await manager?.selectAccount(provider, accountId)
-    },
-    onRefreshAll: async () => {
-      await manager?.refreshAll()
-    },
-    onToggleAutoSwitch: async (enabled) => {
-      const latest = await manager?.getSnapshot()
-      if (!latest) return
-      await manager?.updateSettings({
-        autoSwitch: { ...latest.settings.autoSwitch, enabled }
-      })
-    },
-    onQuit: () => {
-      isQuitting = true
-      app.quit()
-    }
-  })
-  trayManager.init(initialSnap)
+    await manager.init()
+    const initialSnap = await manager.getSnapshot(true)
+    trayManager = new TrayManager(getAssetsDir(), {
+      onOpenWindow: () => showMainWindow(),
+      onSelectAccount: async (provider, accountId) => {
+        await manager?.selectAccount(provider, accountId)
+      },
+      onRefreshAll: async () => {
+        await manager?.refreshAll()
+      },
+      onToggleAutoSwitch: async (enabled) => {
+        const latest = await manager?.getSnapshot()
+        if (!latest) return
+        await manager?.updateSettings({
+          autoSwitch: { ...latest.settings.autoSwitch, enabled }
+        })
+      },
+      onQuit: () => {
+        isQuitting = true
+        app.quit()
+      }
+    })
+    trayManager.init(initialSnap)
+    mainWindow?.webContents.send(IPC_CHANNELS.snapshotUpdated, initialSnap)
 
-  manager.onSnapshot((snap) => {
-    trayManager?.update(snap)
-    mainWindow?.webContents.send(IPC_CHANNELS.snapshotUpdated, snap)
-  })
+    manager.onSnapshot((snap) => {
+      trayManager?.update(snap)
+      mainWindow?.webContents.send(IPC_CHANNELS.snapshotUpdated, snap)
+    })
 
-  createWindow()
-  void manager.refreshProvider('antigravity').catch(() => undefined)
-  void manager.refreshProvider('codex').catch(() => undefined)
+    void manager.refreshProvider('antigravity').catch(() => undefined)
+    void manager.refreshProvider('codex').catch(() => undefined)
+  } catch (err) {
+    console.error('[AgentSwitch] Startup error:', err)
+    if (!mainWindow) createWindow()
+  }
 })
 
 app.on('activate', () => showMainWindow())

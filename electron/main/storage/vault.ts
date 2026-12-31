@@ -144,7 +144,10 @@ export class EncryptedVaultStore {
       if (code === 'ENOENT') {
         return createEmptyVault()
       }
-      throw err
+      // Preserve unreadable/corrupted vault (e.g. OS key rotation or unclean kill) and recover cleanly.
+      const backupPath = `${this.filePath}.corrupt.${Date.now()}.bak`
+      await rename(this.filePath, backupPath).catch(() => undefined)
+      return createEmptyVault()
     }
   }
 
